@@ -1,12 +1,69 @@
-# <img src="./assets/mobilevlar1_logo.png" alt="logo" width="40"/> MobileVLA-R1
+# <img src="./assets/mobilevlar1_logo.png" alt="logo" width="40"/> MobileVLA-R1: Reinforcing Vision-Language-Action for Mobile Robots
 
-MobileVLA-R1 turns a language instruction and a sequence of observations into navigation or robot control commands. The navigation policy predicts a movement and its distance or turn angle. The control policy predicts planar velocity, yaw rate and an action label.
+> [!NOTE]
+> [**MobileVLA-R1 2.0**](https://aigeeksgroup.github.io/MobileVLA-R1-2.0/) is out! Structured reasoning and GRPO bring more reliable mobile robot control. 🤖
 
-[Website](https://aigeeksgroup.github.io/MobileVLA-R1/) · [Dataset](https://huggingface.co/datasets/AIGeeksGroup/MobileVLA-CoT) · [Models](https://huggingface.co/AIGeeksGroup/MobileVLA-R1) · [MobileVLA-R1 2.0](https://github.com/AIGeeksGroup/MobileVLA-R1-2.0)
 
-**Project team** — [Ting Huang](https://github.com/Believeht029), Dongjian Li, Rui Yang, [Zeyu Zhang](https://steve-zeyu-zhang.github.io/), Zida Yang and [Hao Tang](https://ha0tang.github.io/). The first four contributors shared equal credit. Zeyu Zhang led the project. Hao Tang is the project contact.
+This is the official repository for the paper:
+> **MobileVLA-R1: Reinforcing Vision-Language-Action for Mobile Robots**
+>
+> [Ting Huang](https://github.com/Believeht029)\*, [Dongjian Li]()\*, [Rui Yang]()\*, [Zeyu Zhang](https://steve-zeyu-zhang.github.io/)\*<sup>†</sup>, [Zida Yang](), and [Hao Tang](https://ha0tang.github.io/)<sup>#</sup>
+>
+> \*Equal contribution. <sup>†</sup>Project lead. <sup>#</sup>Corresponding author.
+>
+> ***ECCV 2026***
+> 
+> ### [Paper](https://arxiv.org/abs/2511.17889) | [Website](https://aigeeksgroup.github.io/MobileVLA-R1/) | [Data](https://huggingface.co/datasets/AIGeeksGroup/MobileVLA-CoT) | [Models](https://huggingface.co/AIGeeksGroup/MobileVLA-R1) | [HF Paper](https://huggingface.co/papers/2511.17889)
+
+
 
 https://github.com/user-attachments/assets/b167ebe6-cd72-470f-9b54-07e6e0989a4e
+
+
+
+## ✏️ Citation
+If you find our code or paper helpful, please consider starring ⭐ us and citing:
+```bibtex
+@article{huang2025mobilevla,
+  title={MobileVLA-R1: Reinforcing Vision-Language-Action for Mobile Robots},
+  author={Huang, Ting and Li, Dongjian and Yang, Rui and Zhang, Zeyu and Yang, Zida and Tang, Hao},
+  journal={arXiv preprint arXiv:2511.17889},
+  year={2025}
+}
+```
+
+---
+
+## 🏃 Intro MobileVLA-R1
+MobileVLA-R1 enables robust real-world quadruped control by unifying language reasoning and continuous action through structured CoT alignment and GRPO training.
+
+Grounding natural-language instructions into continuous control for quadruped robots remains a fundamental challenge in vision language action.
+Existing methods struggle to bridge high-level semantic reasoning and low-level actuation, leading to unstable grounding and weak generalization in the real-world.
+To address these issues, we present MobileVLA-R1, a unified vision–language–action framework that enables explicit reasoning and continuous control for quadruped robots.
+We construct MobileVLA-CoT, a large-scale dataset of multi-granularity CoT for embodied trajectories, providing structured reasoning supervision for alignment.
+Built upon this foundation, we introduce a two-stage training paradigm that combines supervised CoT alignment with GRPO reinforcement learning to enhance reasoning consistency, control stability, and long-horizon execution.
+Extensive evaluations on VLN and VLA tasks demonstrate superior performance over strong baselines, with approximately a 5\% improvement.
+Real-world deployment on a quadruped robot validates robust performance in complex environments.
+
+![image](./assets/structure.png)
+
+## 📰 News
+
+<b>2026/09/06:</b> 🚀 We introduce <a href="https://github.com/AIGeeksGroup/MobileVLA-R1-2.0"><b>MobileVLA-R1 2.0</b></a>!
+
+<b>2026/06/18:</b> 🎉 MobileVLA-R1 has been accepted to <b>ECCV 2026</b>!
+
+<b>2025/12/05:</b> 📣 Our paper has been promoted by <a href="https://mp.weixin.qq.com/s/d9y8Rchx7ZHqfIEIwfmy4A"><b>AI Era</b></a>.
+
+<b>2025/11/30:</b> 🔔 Our paper has been promoted by <a href="https://mp.weixin.qq.com/s/xwNx1-yGbCOwUiVjJ3_IKA"><b>Embodied Intelligent Mind</b></a>.
+
+<b>2025/11/27:</b> 🎉 Our paper has been shared by <a href="https://x.com/_akhaliq/status/1993983918551322807"><b>AK</b></a>.
+
+## TODO List
+
+- [x] Upload our paper to arXiv and build project pages.
+- [x] Release MobileVLA-CoT dataset.
+- [x] Upload the code.
 
 ## Training and evaluation
 
