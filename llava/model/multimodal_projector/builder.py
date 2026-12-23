@@ -28,6 +28,9 @@ def build_mm_projector(model_type_or_path: str, config: PretrainedConfig) -> Pre
     if model_type_or_path is None:
         return None
 
+    if getattr(config, "use_pretrained_geometry", False) and not getattr(config, "auxiliary_weights_file", None):
+        return MultimodalProjector(MultimodalProjectorConfig("linear"), config).to(eval(config.model_dtype))
+
     ## load from pretrained model
     if config.resume_path:
         assert os.path.exists(model_type_or_path), f"Resume mm projector path {model_type_or_path} does not exist!"

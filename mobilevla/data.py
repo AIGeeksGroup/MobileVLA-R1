@@ -1,8 +1,9 @@
 """Annotation and path handling without importing the model runtime."""
 import json
+import re
 from pathlib import Path, PurePosixPath
 
-from .actions import normalize_target, NAV_PROMPT, CONTROL_PROMPT
+from .actions import normalize_target, NAV_PROMPT, CONTROL_PROMPT, parse_answer, serialize_answer
 
 
 def normalize_path(raw_path, root=None):
@@ -36,7 +37,9 @@ def load_records(source):
             records = [json.loads(line) for line in stream if line.strip()]
         else:
             records = json.load(stream)
-    if not isinstance(records, list) or not records:
+    if isinstance(records, dict) and ("episodes" in records or "steps" in records):
+        records = list(flatten_annotations(records))
+    if not isinstance(records, list) or not records or not all(isinstance(r, dict) for r in records):
         raise ValueError(f'{source} must contain a nonempty list of annotation records')
     return records
 
@@ -71,7 +74,6 @@ def policy_question(instruction, task):
 
 def sft_target(record):
     if record.get('task_type') == 'episode':
-        import re
         text = record.get('a')
         if text is None:
             answer = record.get('answer')
@@ -107,3 +109,82 @@ def resolve_depth_path(frame, image_root, depth_root, depth_format='png'):
         if raw.is_relative_to(rgb_root):
             raw = raw.relative_to(rgb_root)
     return str(Path(normalize_path(str(raw), depth_root)).with_suffix('.' + depth_format.lstrip('.')))
+
+
+def frame_indices(length, count):
+    """Uniform history with a repeated current frame for short sequences."""
+    if min(length, count) < 1:
+        raise ValueError("At least one frame is required")
+    if count == 1:
+        return [length - 1]
+    return [min(length - 1, i * (max(length, count) - 1) // (count - 1)) for i in range(count)]
+
+
+def flatten_annotations(parent):
+    """Retain identifiers for an exact join to source observations and commands."""
+    key = "episodes" if "episodes" in parent else "steps"
+    fields = ("dataset", "task_name", "episode_id", "instruction", "task", "split")
+    inherited = {k: parent[k] for k in fields if k in parent}
+    if not isinstance(parent[key], list):
+        raise ValueError(f"Expected a list under {key}")
+    for row in parent[key]:
+        if not isinstance(row, dict):
+            raise ValueError("Each episode or step must be an object")
+        if "split" in inherited and row.get("split", inherited["split"]) != inherited["split"]:
+            raise ValueError("Conflicting parent and child split metadata")
+        record = {**inherited, **row}
+        if "steps" in record:
+            yield from flatten_annotations(record)
+            continue
+        if "instruction" not in record and "task" in record:
+            record["instruction"] = record["task"]
+        record.setdefault("task_type", "episode" if key == "episodes" else "control")
+        field = "output" if key == "episodes" else "cot_output"
+        if field in record:
+            record.setdefault("a", record.pop(field))
+        yield record
+
+
+def trajectory_key(record):
+    def identifier(name):
+        value = str(record.get(name, "")).strip()
+        if not value or value == "None":
+            raise ValueError(f"Missing trajectory identifier {name}")
+        return str(int(value)) if value.isdecimal() else value
+    return (identifier("task_name"), identifier("episode_id"),
+            identifier("step_idx") if "step_idx" in record else None)
+
+
+def trajectory_index(records):
+    index = {}
+    for row in records:
+        key = trajectory_key(row)
+        if key in index:
+            raise ValueError(f"Duplicate trajectory key {key}")
+        if row.get("split", "train") not in ("train", "training"):
+            raise ValueError(f"Non-training trajectory {key}")
+        index[key] = row
+    return index
+
+
+def align_trajectory(record, index):
+    key = trajectory_key(record)
+    if key not in index:
+        raise ValueError(f"Missing observations or target for {key}")
+    row = index[key]
+    result = dict(record)
+    frames = row.get("images", row.get("frames"))
+    if frames is not None:
+        result["images"] = frames
+    if "step_idx" in record:
+        # Never infer a command from the teacher's prose.
+        velocity = row.get("velocity", row.get("command"))
+        label = row.get("action_label", row.get("action"))
+        if velocity is None or not label:
+            raise ValueError(f"Expected velocity and action_label for {key}")
+        command = velocity if isinstance(velocity, list) and len(velocity) == 12 else dict(velocity=velocity, action=label)
+        parsed = parse_answer(json.dumps(command), legacy_control=True, action_label=label)
+        thought = re.search(r"<think>(.*?)</think>", record.get("a", ""), re.DOTALL)
+        reason = thought[1] if thought else record.get("think", "")
+        result["a"] = f"<think>{reason}</think>\n<answer>{serialize_answer(parsed)}</answer>"
+    return result

@@ -31,5 +31,5 @@ MOBILEVLA:
     ENABLED: true
     MAX_NEW_TOKENS: 1024
     DEPTH_SOURCE: provider
-    DEPTH_PROVIDER: ""
+    DEPTH_PROVIDER: "mobilevla.geometry:predict_depth"
     POINT_COUNT: 2048

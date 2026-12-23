@@ -73,6 +73,11 @@ def build_vision_tower(model_name_or_path: str, config: PretrainedConfig) -> Pre
 def build_depth_tower(model_name_or_path: Optional[str], config: PretrainedConfig) -> Optional[nn.Module]:
     if not getattr(config, "use_depth_tower", False):
         return None
+    if getattr(config, "use_pretrained_geometry", False):
+        if model_name_or_path != "depth_anything_v2":
+            raise ValueError("Pretrained geometry requires depth_anything_v2")
+        from mobilevla.geometry import DepthAnythingTokens
+        return DepthAnythingTokens(config).eval().requires_grad_(False)
     depth_hidden = (getattr(config, "depth_hidden_size", None) or config.mm_hidden_size)
     if model_name_or_path is None or model_name_or_path.lower() in ("depth_anything_v2", "depth_encoder"):
         return DepthFeatureEncoder(hidden_size=depth_hidden)
@@ -82,6 +87,11 @@ def build_depth_tower(model_name_or_path: Optional[str], config: PretrainedConfi
 def build_point_tower(model_name_or_path: Optional[str], config: PretrainedConfig) -> Optional[nn.Module]:
     if not getattr(config, "use_point_tower", False):
         return None
+    if getattr(config, "use_pretrained_geometry", False):
+        if model_name_or_path != "point_transformer_v3":
+            raise ValueError("Pretrained geometry requires point_transformer_v3")
+        from mobilevla.geometry import PointTransformerV3Tokens
+        return PointTransformerV3Tokens(config).eval().requires_grad_(False)
     point_hidden = (getattr(config, "point_hidden_size", None) or config.mm_hidden_size)
     in_channels = 3
     if model_name_or_path is None or model_name_or_path.lower() in ("point_transformer", "point_encoder"):

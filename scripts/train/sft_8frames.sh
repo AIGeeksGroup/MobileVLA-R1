@@ -3,25 +3,21 @@ set -euo pipefail
 
 OUTPUT="${OUTPUT_DIR:-./checkpoints/navila-8b-8f-sft-lora/sft_new1}"  # Change output dir name to track runs
 
-# export NNODES=1
-# export GPUS_PER_NODE=2
-# export CURRENT_RANK=0
-# export MASTER_ADDR=127.0.0.1
-# export MASTER_PORT=2950090-o+P
 export WANDB_MODE=offline
 
-torchrun --nnodes=1 --nproc_per_node=1 --master_port=29500 \
+torchrun --nnodes=1 --nproc_per_node="${GPUS_PER_NODE:-4}" --master_port=29500 \
     --master_addr 127.0.0.1 --node_rank=0 \
     llava/train/train_mem.py \
     --longvila_sampler True \
-    --deepspeed ./scripts/zero3.json \
+    --ddp_find_unused_parameters False \
     --model_name_or_path "${MODEL_PATH:?Set MODEL_PATH to the base full model}" \
     --version llama_3 \
     --seed 10 \
-    --data_mixture cot+nav_cot_vln \
+    --data_mixture cot_episode+nav_cot_vln \
     --vision_tower google/siglip-so400m-patch14-384 \
     --mm_vision_select_feature cls_patch \
-    --mm_projector mlp_downsample \
+    --use_pretrained_geometry True \
+    --mm_projector linear \
     --num_video_frames 8 \
     \
     --lora_enable True \
@@ -39,15 +35,15 @@ torchrun --nnodes=1 --nproc_per_node=1 --master_port=29500 \
     --use_depth_tower True \
     --use_point_tower True \
     --depth_tower depth_anything_v2 \
-    --point_tower point_transformer \
-    --depth_hidden_size 1024 \
-    --point_hidden_size 1024 \
+    --point_tower point_transformer_v3 \
+    --depth_variant "${DEPTH_ANYTHING_VARIANT:-vitl}" \
+    --ptv3_config "${PTV3_CONFIG:-}" \
     \
     --navcot_use_depth True \
     --navcot_use_point True \
     --navcot_image_root "${NAVCOT_IMAGE_ROOT:?Set NAVCOT_IMAGE_ROOT}" \
     --navcot_depth_root "${NAVCOT_DEPTH_ROOT:?Set NAVCOT_DEPTH_ROOT}" \
-    --navcot_depth_format png \
+    --navcot_depth_format "${NAVCOT_DEPTH_FORMAT:-png}" \
     --navcot_depth_scale 1000 \
     --navcot_pointcloud_points 2048 \
     --navcot_depth_frames 1 \
@@ -72,7 +68,7 @@ torchrun --nnodes=1 --nproc_per_node=1 --master_port=29500 \
     --lr_scheduler_type "cosine" \
     --logging_steps 1 \
     --tf32 True \
-    --model_max_length 4096 \
+    --model_max_length "${MODEL_MAX_LENGTH:-8192}" \
     --gradient_checkpointing True \
     --dataloader_num_workers 16 \
     --lazy_preprocess True \

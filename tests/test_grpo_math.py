@@ -5,7 +5,7 @@ import unittest
 HAS_TORCH = importlib.util.find_spec('torch') is not None
 if HAS_TORCH:
     import torch
-    from mobilevla.grpo import dumps, loads, group_advantages, grpo_loss, completion_logps_from_logits
+    from mobilevla.grpo import PROTOCOL_VERSION, dumps, loads, group_advantages, grpo_loss, completion_logps_from_logits
 
 
 @unittest.skipUnless(HAS_TORCH, 'PyTorch is not installed; tensor-only checks deferred')
@@ -49,7 +49,7 @@ class GRPOMathTests(unittest.TestCase):
         self.assertTrue(torch.equal(actual[1, 1:], torch.zeros(2)))
 
     def test_transport_keeps_multimodal_tensors(self):
-        data = {'protocol': 2, 'images': {'rgb': torch.ones(2, 3, 2, 2),
+        data = {'protocol': PROTOCOL_VERSION, 'images': {'rgb': torch.ones(2, 3, 2, 2),
                                         'depth': torch.ones(1, 1, 2, 2), 'token_types': ['rgb', 'rgb', 'depth']}}
         restored = loads(dumps(data))
         self.assertTrue(torch.equal(restored['images']['depth'], data['images']['depth']))

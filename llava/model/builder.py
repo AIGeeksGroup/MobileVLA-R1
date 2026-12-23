@@ -133,7 +133,7 @@ def load_pretrained_model(
                 )
         else:
             config = AutoConfig.from_pretrained(model_path)
-            config.resume_path = model_path
+            config.resume_path = config._name_or_path = model_path
             prepare_config_for_eval(config, kwargs)
             if "mpt" in model_name.lower():
                 model = LlavaMPTForCausalLM.from_pretrained(model_path, config=config, low_cpu_mem_usage=True, **kwargs)

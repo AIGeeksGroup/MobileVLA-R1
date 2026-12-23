@@ -90,10 +90,22 @@ def prepare_config_for_training(
         config.vision_tower_cfg = model_args.vision_tower
     if getattr(config, "mm_projector_cfg", None) is None:
         config.mm_projector_cfg = model_args.mm_projector
+    if model_args.use_pretrained_geometry:
+        import json
+        config.use_pretrained_geometry = True
+        if not getattr(config, "auxiliary_weights_file", None):
+            config.depth_variant = model_args.depth_variant
+            config.ptv3_options = json.loads(pathlib.Path(model_args.ptv3_config).read_text()) if model_args.ptv3_config else {}
+        config.resume_path = config._name_or_path = model_args.model_name_or_path
     config.use_depth_tower = getattr(model_args, "use_depth_tower", False)
     config.use_point_tower = getattr(model_args, "use_point_tower", False)
-    config.depth_tower_cfg = getattr(model_args, "depth_tower", None)
-    config.point_tower_cfg = getattr(model_args, "point_tower", None)
+    pretrained_geometry = getattr(config, "use_pretrained_geometry", False)
+    if pretrained_geometry:
+        config.mobilevla_context = training_args.model_max_length
+    config.depth_tower_cfg = model_args.depth_tower or ("depth_anything_v2" if pretrained_geometry else "depth_encoder")
+    config.point_tower_cfg = model_args.point_tower or ("point_transformer_v3" if pretrained_geometry else "point_transformer")
+    if not pretrained_geometry and (config.depth_tower_cfg == "depth_anything_v2" or config.point_tower_cfg == "point_transformer_v3"):
+        raise ValueError("Enable --use_pretrained_geometry True to train with DA-V2 or PTv3")
     config.depth_hidden_size = getattr(model_args, "depth_hidden_size", None)
     config.point_hidden_size = getattr(model_args, "point_hidden_size", None)
     config.pointcloud_points = getattr(model_args, "pointcloud_points", None)
@@ -167,6 +179,8 @@ def calculate_loss_weight(labels, ignore_index=-100):
     padding_mask = shift_labels.eq(ignore_index)  # IGNORE_INDEX = -100 by default
     num_active_elements = padding_mask.numel() - padding_mask.long().sum()
     global_active_sum = copy.deepcopy(num_active_elements)
+    if not dist.is_initialized():
+        return 1.0
     dist.all_reduce(global_active_sum)
     loss_weight = num_active_elements / global_active_sum * dist.get_world_size()
     # print("num_active_elements", num_active_elements.item(), "padding_mask.numel()", padding_mask.numel(), "padding_mask.long().sum()", padding_mask.long().sum().item())

@@ -34,8 +34,8 @@ from llava.conversation import SeparatorStyle, conv_templates
 from llava.mm_utils import KeywordsStoppingCriteria, get_model_name_from_path, process_images, tokenizer_image_token
 from llava.model.builder import load_pretrained_model
 from llava.data.nav_cot_utils import depth_to_point_cloud
-from mobilevla.actions import habitat_action, parse_answer, serialize_answer
-from mobilevla.data import observation_question, policy_question
+from mobilevla.actions import habitat_action
+from mobilevla.data import frame_indices, observation_question, policy_question
 
 
 def sample_and_pad_images(images, num_frames=8, width=512, height=512):
@@ -117,7 +117,8 @@ class NaVILATrainer(BaseVLNCETrainer):
         tokenizer, model, image_processor, context_len = load_pretrained_model(checkpoint_path, model_name)
         model = model.cuda().eval()
         depth_provider = None
-        if self.config.MOBILEVLA.ENABLED and self.config.MOBILEVLA.DEPTH_SOURCE == "provider":
+        uses_geometry = model.depth_tower is not None or model.point_tower is not None
+        if uses_geometry and self.config.MOBILEVLA.ENABLED and self.config.MOBILEVLA.DEPTH_SOURCE == "provider":
             import importlib
             module, separator, name = self.config.MOBILEVLA.DEPTH_PROVIDER.partition(":")
             if not separator:
@@ -202,7 +203,11 @@ class NaVILATrainer(BaseVLNCETrainer):
                     past_and_current_rgbs = past_rgbs[0] + [curr_rgb]
                     num_video_frames = model.config.num_video_frames
 
-                    past_and_current_rgbs = sample_and_pad_images(past_and_current_rgbs, num_frames=num_video_frames)
+                    if config.MOBILEVLA.ENABLED:
+                        indices = frame_indices(len(past_and_current_rgbs), num_video_frames)
+                        past_and_current_rgbs = [past_and_current_rgbs[j] for j in indices]
+                    else:
+                        past_and_current_rgbs = sample_and_pad_images(past_and_current_rgbs, num_frames=num_video_frames)
 
                     instruction = current_episodes[0].instruction.instruction_text
 
@@ -268,15 +273,12 @@ class NaVILATrainer(BaseVLNCETrainer):
 
                     if config.MOBILEVLA.ENABLED:
                         try:
-                            action_id, _ = habitat_action(outputs)
-                            # Downstream distance/angle handling sees only the final
-                            # answer; reasoning keywords cannot trigger a command.
-                            outputs = serialize_answer(parse_answer(outputs))
+                            action_id, repeats = habitat_action(outputs)
                             actions = [action_id]
                         except ValueError as exc:
                             logger.warning(f"Invalid MobileVLA navigation answer; stopping episode: {exc}")
                             actions = [0]
-                            outputs = "stop"
+                            repeats = 1
                     else:
                         patterns = {
                             0: re.compile(r"\bstop\b", re.IGNORECASE),
@@ -286,7 +288,11 @@ class NaVILATrainer(BaseVLNCETrainer):
                         }
                         actions = [next((action for action, pattern in patterns.items() if pattern.search(outputs)), 0)]
 
-                if actions[0] == 1:
+                if config.MOBILEVLA.ENABLED:
+                    limit = config.TASK_CONFIG.ENVIRONMENT.MAX_EPISODE_STEPS
+                    queue_actions.extend([actions[0]] * (min(repeats, limit) - 1))
+                    outputs = envs.step(actions)
+                elif actions[0] == 1:
                     try:
                         match = re.search(r"move forward (\d+) cm", outputs)
                         distance = int(match.group(1))
@@ -294,9 +300,6 @@ class NaVILATrainer(BaseVLNCETrainer):
                         distance = 25
                     if (distance % 25) != 0:
                         distance = min([25, 50, 75], key=lambda x: abs(x - distance))
-                    if config.MOBILEVLA.ENABLED:
-                        _, repeats = habitat_action(outputs)
-                        distance = repeats * 25
                     outputs = envs.step([1])
 
                     for _ in range(int(distance // 25) - 1):
@@ -310,9 +313,6 @@ class NaVILATrainer(BaseVLNCETrainer):
                         degree = 15
                     if (degree % 15) != 0:
                         degree = min([15, 30, 45], key=lambda x: abs(x - degree))
-                    if config.MOBILEVLA.ENABLED:
-                        _, repeats = habitat_action(outputs)
-                        degree = repeats * 15
                     outputs = envs.step([2])
 
                     for _ in range(int(degree // 15) - 1):
@@ -327,9 +327,6 @@ class NaVILATrainer(BaseVLNCETrainer):
                         degree = 15
                     if (degree % 15) != 0:
                         degree = min([15, 30, 45], key=lambda x: abs(x - degree))
-                    if config.MOBILEVLA.ENABLED:
-                        _, repeats = habitat_action(outputs)
-                        degree = repeats * 15
                     outputs = envs.step([3])
 
                     for _ in range(int(degree // 15) - 1):
@@ -356,6 +353,7 @@ class NaVILATrainer(BaseVLNCETrainer):
                 stats_episodes[ep_id] = infos[i]
                 observations[i] = envs.reset_at(i)[0]
                 past_rgbs[i] = []
+                queue_actions.clear()
 
                 if config.use_pbar:
                     pbar.update()
@@ -448,7 +446,9 @@ class NaVILATrainer(BaseVLNCETrainer):
             assert len(self.config.VIDEO_DIR) > 0, "Must specify a directory for storing videos on disk"
 
         with TensorboardWriter(self.config.TENSORBOARD_DIR, flush_secs=self.flush_secs) as writer:
-            if os.path.isdir(self.config.EVAL_CKPT_PATH_DIR):
+            if not os.path.isdir(self.config.EVAL_CKPT_PATH_DIR):
+                raise FileNotFoundError(self.config.EVAL_CKPT_PATH_DIR)
+            else:
                 self._eval_checkpoint(
                     self.config.EVAL_CKPT_PATH_DIR,
                     writer,

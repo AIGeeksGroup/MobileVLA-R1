@@ -22,13 +22,15 @@ def load_depth_map(depth_path: str, scale: float = 1000.0) -> torch.Tensor:
     elif suffix == ".npy":
         depth = np.load(depth_path).astype(np.float32)
     elif suffix == ".pt":
-        depth = torch.load(depth_path).float().cpu().numpy()
+        depth = torch.load(depth_path, map_location="cpu", weights_only=True).float().cpu().numpy()
     else:
         raise ValueError(f"Unsupported depth file extension: {suffix}")
 
     depth = torch.from_numpy(depth)
     if depth.dim() == 2:
         depth = depth.unsqueeze(0)
+    if depth.ndim != 3 or depth.shape[0] != 1 or not torch.isfinite(depth).all():
+        raise ValueError(f"Expected a finite single-channel map: {depth_path}")
     return depth.unsqueeze(0)  # (1, 1, H, W)
 
 
@@ -61,7 +63,7 @@ def depth_to_point_cloud(
         points = torch.zeros(1, 3, device=depth.device)
 
     if points.shape[0] > max_points:
-        idx = torch.randperm(points.shape[0], device=points.device)[:max_points]
+        idx = torch.linspace(0, len(points) - 1, max_points, device=points.device).long()
         points = points[idx]
     elif points.shape[0] < max_points:
         pad = max_points - points.shape[0]
@@ -69,7 +71,7 @@ def depth_to_point_cloud(
 
     if normalize:
         mean = points.mean(dim=0, keepdim=True)
-        std = points.std(dim=0, keepdim=True).clamp_min(1e-6)
+        std = points.std(dim=0, keepdim=True, unbiased=False).clamp_min(1e-6)
         points = (points - mean) / std
 
     return points

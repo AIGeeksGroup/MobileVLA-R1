@@ -6,7 +6,7 @@ import torch.nn.functional as F
 
 IGNORE_INDEX = -100  # PyTorch/NaVILA label ignore index; no model imports required.
 
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 
 
 def to_cpu(value):
@@ -110,11 +110,11 @@ def completion_logps(model, batch, forward=None):
     selected = expanded_labels[:, 1:] != IGNORE_INDEX
     if not torch.equal(selected.sum(dim=1), mask.sum(dim=1)):
         raise ValueError('Completion was truncated during multimodal expansion; reduce context/generation length')
-    output = (forward or model)(
+    logits = (forward or model)(
         inputs_embeds=embeds, attention_mask=expanded_mask, position_ids=positions,
-        use_cache=False, dpo_forward=True,
+        use_cache=False, logits_only=True, return_dict=True,
     )
-    return completion_logps_from_logits(output.logits, expanded_labels, mask)
+    return completion_logps_from_logits(logits, expanded_labels, mask)
 
 
 def completion_logps_from_logits(logits, expanded_labels, completion_mask):
@@ -134,18 +134,80 @@ def completion_logps_from_logits(logits, expanded_labels, completion_mask):
     return torch.stack(rows)
 
 
+def split_group(batch, size=1):
+    """Slice answers, keeping the shared observation and full-group advantages."""
+    if size <= 0:
+        raise ValueError("Microbatch size must be positive")
+    rows = ("completion_ids", "completion_mask", "advantages", "old_logps", "ref_logps")
+    for start in range(0, len(batch["completion_ids"]), size):
+        yield {**batch, **{k: batch[k][start:start + size] for k in rows if k in batch}}
+
+
+@torch.no_grad()
+def score_group(model, batch, size=1):
+    return torch.cat([completion_logps(model, piece).cpu() for piece in split_group(batch, size)])
+
+
 def grpo_loss(current, batch, beta=0.04, clip=0.2):
-    mask = batch['completion_mask'].to(current.device)
-    old = batch['old_logps'].to(current.device).float()
-    reference = batch['ref_logps'].to(current.device).float()
-    advantage = batch['advantages'].to(current.device).float().unsqueeze(1)
-    # Group advantages are immutable; never normalize a microbatch here.
-    ratio = torch.exp(current.float() - old)
-    surrogate = torch.minimum(ratio * advantage, ratio.clamp(1-clip, 1+clip) * advantage)
-    log_ratio = reference - current.float()
-    kl = torch.expm1(log_ratio) - log_ratio
-    per_token = -surrogate + beta * kl
-    loss = (per_token.masked_fill(~mask, 0).sum(dim=1) / mask.sum(dim=1)).mean()
+    """Clip the joint likelihood ratio across all valid tokens, including EOS."""
+    mask = batch["completion_mask"].to(current.device)
+    old = batch["old_logps"].to(current.device).detach().float()
+    ref = batch["ref_logps"].to(current.device).detach().float()
+    adv = batch["advantages"].to(current.device).detach().float()
+    if current.shape != mask.shape or not mask.any(dim=1).all():
+        raise ValueError("Invalid completion log probabilities or mask")
+    log_ratio = (current.float() - old).masked_fill(~mask, 0).sum(1)
+    ratio = log_ratio.exp()
+    surrogate = torch.minimum(ratio * adv, ratio.clamp(1 - clip, 1 + clip) * adv)
+    # Chain rule: sum conditional sample KL estimates over valid tokens.
+    penalty = 0.0
+    if beta:
+        delta = (ref - current.float()).masked_fill(~mask, 0)
+        penalty = beta * (torch.expm1(delta) - delta).sum(1)
+    loss = (penalty - surrogate).mean()
     if not torch.isfinite(loss):
-        raise FloatingPointError('Non-finite GRPO loss; inspect log-probabilities instead of silently clipping them')
+        raise FloatingPointError("Non-finite GRPO loss. Inspect policy freshness and log probabilities.")
     return loss
+
+
+def attach_policy(model):
+    """The frozen merged SFT model doubles as reference with LoRA disabled."""
+    from peft import LoraConfig, get_peft_model
+    from mobilevla.checkpoints import policy_targets
+    model.requires_grad_(False)
+    policy = get_peft_model(model, LoraConfig(r=16, lora_alpha=32, lora_dropout=0.0,
+                                             bias="none", target_modules=policy_targets(model)))
+    for name, parameter in model.named_parameters():
+        if parameter.requires_grad:
+            if "lora_" not in name:
+                raise RuntimeError(f"Unexpected unfrozen parameter {name}")
+            parameter.data = parameter.data.float()
+    return policy.eval()
+
+
+def policy_update(model):
+    return {k: v.detach().cpu().clone() for k, v in model.named_parameters() if "lora_" in k}
+
+
+@torch.no_grad()
+def load_policy_update(model, update):
+    params = {k: v for k, v in model.named_parameters() if "lora_" in k}
+    if not params or params.keys() != update.keys():
+        raise ValueError("Incompatible LoRA update. Restart the worker and trainer together.")
+    for key, value in update.items():
+        if params[key].shape != value.shape:
+            raise ValueError(f"Invalid adapter shape for {key}")
+        params[key].copy_(value)
+
+
+def backward_group(model, batch, accumulation, beta, clip, microbatch=1):
+    """Accumulate one prompt's gradient without retaining all eight VLA graphs."""
+    validate_batch(batch)
+    count = len(batch["completion_ids"])
+    total = 0.0
+    for part in split_group(batch, microbatch):
+        logps = completion_logps(model, part)
+        loss = grpo_loss(logps, part, beta, clip) * (len(logps) / count / accumulation)
+        loss.backward()
+        total += loss.detach().item()
+    return total

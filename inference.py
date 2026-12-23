@@ -60,44 +60,21 @@ class NaVILAImageInference:
             config = LlavaLlamaConfig.from_pretrained(self.model_path)
         
         config.use_cache = True
-        
-        if self.use_flash_attn:
-            config._attn_implementation = "flash_attention_2"
-            print("Using Flash Attention 2.0 for acceleration")
-        
-        model_kwargs = {
-            "config": config,
-            "device_map": {"": self.device},
-            "trust_remote_code": True,
-        }
-        
+        # Only the nested language model implements Flash Attention. Setting it
+        # on the outer VLM makes Transformers reject the wrapper before init.
+        model_kwargs = dict(config=config, device_map={"": self.device}, trust_remote_code=True)
         if self.use_flash_attn:
             model_kwargs["attn_implementation"] = "flash_attention_2"
-        
-        try:
-            model = LlavaLlamaModel.from_pretrained(
-                self.model_path,
-                **model_kwargs
-            )
-        except Exception as e:
-            print(f"Error loading model with Flash Attention: {e}")
-            print("Retrying without Flash Attention...")
-            model_kwargs.pop("attn_implementation", None)
-            if hasattr(config, '_attn_implementation'):
-                delattr(config, '_attn_implementation')
-            self.use_flash_attn = False
-            
-            model = LlavaLlamaModel.from_pretrained(
-                self.model_path,
-                **model_kwargs
-            )
-        
+        model = LlavaLlamaModel.from_pretrained(self.model_path, **model_kwargs)
+        model.config.model_dtype = "torch.bfloat16"
         model = model.to(device=self.device, dtype=torch.bfloat16)
         
         if self.lora_path and os.path.exists(self.lora_path):
             print(f"Loading LoRA weights from {self.lora_path}...")
             
             non_lora_path = os.path.join(self.lora_path, "non_lora_trainables.bin")
+            if not os.path.exists(non_lora_path) and not getattr(config, "grpo_adapter", False):
+                raise FileNotFoundError(non_lora_path)
             if os.path.exists(non_lora_path):
                 load_non_lora(model, non_lora_path)
                 print("Loaded non-LoRA trainables")
@@ -141,10 +118,10 @@ class NaVILAImageInference:
             tensors.append(tensor)
         if not tensors:
             raise ValueError("Depth input is empty")
-        return torch.cat(tensors, dim=0).to(self.device, dtype=torch.bfloat16)
+        return torch.cat(tensors, dim=0).float()
 
     def _prepare_point_tensor(self, point_input, depth_tensor=None):
-        if point_input is None and depth_tensor is None:
+        if point_input is None:
             return None
         if isinstance(point_input, str) and point_input == "from_depth":
             if depth_tensor is None:
@@ -164,13 +141,15 @@ class NaVILAImageInference:
                 point_input = point_input.unsqueeze(0)
             if point_input.dim() != 3 or point_input.shape[-1] != 3:
                 raise ValueError("Point clouds must have shape (B, N, 3)")
+            if point_input.shape[1] == 0 or not torch.isfinite(point_input).all():
+                raise ValueError("Point clouds must be finite and nonempty")
             return point_input.to(self.device, dtype=torch.bfloat16)
         if isinstance(point_input, (str, Path)):
             data = np.load(str(point_input))
             tensor = torch.from_numpy(data).float()
             if tensor.dim() == 2:
                 tensor = tensor.unsqueeze(0)
-            return tensor.to(self.device, dtype=torch.bfloat16)
+            return self._prepare_point_tensor(tensor)
         if isinstance(point_input, list):
             tensors = []
             for item in point_input:
@@ -258,7 +237,14 @@ class NaVILAImageInference:
         conv = conv_templates[self.conv_mode].copy()
         
         depth_tensor = self._prepare_depth_tensor(depth_input)
+        if point_cloud is None and self.model.point_tower is not None and depth_tensor is not None:
+            point_cloud = "from_depth"
         point_tensor = self._prepare_point_tensor(point_cloud, depth_tensor)
+        if getattr(self.model.config, "use_pretrained_geometry", False):
+            if self.model.depth_tower is not None and depth_tensor is None:
+                raise ValueError("Missing aligned depth map")
+            if self.model.point_tower is not None and point_tensor is None:
+                raise ValueError("Missing point cloud")
         payload = self._build_image_payload(image_tensors, depth_tensor, point_tensor)
         question_with_image = observation_question(question, payload["token_types"])
 

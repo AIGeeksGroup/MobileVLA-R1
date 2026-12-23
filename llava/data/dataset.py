@@ -58,7 +58,7 @@ from llava.train.sequence_parallel import (
 )
 from llava.utils.logging import logger
 from llava.utils.tokenizer import preprocess_conversation
-from mobilevla.data import load_records, observation_question, policy_question, resolve_depth_path, sft_target
+from mobilevla.data import frame_indices, load_records, observation_question, policy_question, resolve_depth_path, sft_target
 from llava.data.nav_cot_utils import depth_to_point_cloud, load_depth_map, normalize_nav_path
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
@@ -2270,10 +2270,7 @@ class LazyVLNCEDataset(Dataset):
         raw_images = sample.get("images", [])
         pil_images, resolved = self._load_navcot_rgb(raw_images)
         num_frames = self.data_args.num_video_frames
-        if len(pil_images) < num_frames:
-            while len(pil_images) < num_frames:
-                pil_images.append(pil_images[-1])
-        sampled_indices = np.linspace(0, len(pil_images) - 1, num=num_frames, dtype=int)
+        sampled_indices = frame_indices(len(pil_images), num_frames)
         sampled_images = [pil_images[idx] for idx in sampled_indices]
         rgb_tensor = torch.stack([process_image(img, self.data_args, None) for img in sampled_images])
 
@@ -2373,6 +2370,8 @@ class DataCollatorForSupervisedDataset:
             input_ids, batch_first=True, padding_value=self.tokenizer.pad_token_id
         )
         labels = torch.nn.utils.rnn.pad_sequence(labels, batch_first=True, padding_value=IGNORE_INDEX)
+        if any(token_hints) and input_ids.shape[1] > self.tokenizer.model_max_length:
+            raise ValueError("VLN example exceeds tokenizer context. Refusing to truncate the action target.")
         input_ids = input_ids[:, : self.tokenizer.model_max_length]
         labels = labels[:, : self.tokenizer.model_max_length]
         batch = dict(
@@ -2414,6 +2413,12 @@ class DataCollatorForSupervisedDataset:
         packed = {"token_types": token_types}
         for key, tensors in flattened.items():
             if tensors:
+                if key == "depth" and len({tuple(t.shape) for t in tensors}) > 1:
+                    # Episode and navigation sensors may produce different spatial sizes.
+                    # Point clouds were already derived at the native resolution.
+                    tensors = [torch.nn.functional.interpolate(t[None].float(), size=(392, 392),
+                                                              mode="bilinear", align_corners=False)[0]
+                               for t in tensors]
                 packed[key] = torch.stack(tensors, dim=0)
         return packed
 

@@ -76,10 +76,12 @@ class LlavaMetaModel(ABC):
         mm_hidden = config.mm_hidden_size
         config.depth_hidden_size = getattr(config, "depth_hidden_size", None) or mm_hidden
         config.point_hidden_size = getattr(config, "point_hidden_size", None) or mm_hidden
-        if self.depth_tower is not None and getattr(config, "depth_hidden_size", mm_hidden) != mm_hidden:
-            self.depth_bridge = nn.Linear(config.depth_hidden_size, mm_hidden)
-        if self.point_tower is not None and getattr(config, "point_hidden_size", mm_hidden) != mm_hidden:
-            self.point_bridge = nn.Linear(config.point_hidden_size, mm_hidden)
+        independent = getattr(config, "use_pretrained_geometry", False)
+        projection_size = config.hidden_size if independent else mm_hidden
+        if self.depth_tower is not None and (independent or config.depth_hidden_size != mm_hidden):
+            self.depth_bridge = nn.Linear(config.depth_hidden_size, projection_size)
+        if self.point_tower is not None and (independent or config.point_hidden_size != mm_hidden):
+            self.point_bridge = nn.Linear(config.point_hidden_size, projection_size)
         model_dtype = eval(config.model_dtype)
         if self.depth_tower is not None:
             self.depth_tower = self.depth_tower.to(model_dtype)
@@ -101,7 +103,7 @@ class LlavaMetaModel(ABC):
             if set(state) != expected:
                 raise ValueError("Auxiliary checkpoint does not match the configured encoders")
             self.load_state_dict(state, strict=False)
-        elif any(getattr(self, name, None) is not None for name in AUX_MODULES):
+        elif not getattr(config, "use_pretrained_geometry", False) and any(getattr(self, name, None) is not None for name in AUX_MODULES):
             warnings.warn("No auxiliary checkpoint supplied; depth/point modules are newly initialized.")
 
         self.post_config()
@@ -126,6 +128,7 @@ class LlavaMetaModel(ABC):
             if config is None:
                 config = AutoConfig.from_pretrained(root)
             config._name_or_path = root
+            config.resume_path = root
         elif isinstance(model_path_or_config, LlavaConfig):
             config = model_path_or_config
             root = getattr(config, "_name_or_path", None) or getattr(config, "resume_path", None)
@@ -252,8 +255,18 @@ class LlavaMetaModel(ABC):
         if isinstance(images, dict):
             return self._encode_multi_modal(images)
         image_features = self.get_vision_tower()(images)
-        image_features = self.get_mm_projector()(image_features)
-        return image_features
+        return self._project_rgb(image_features)
+
+    def _project_rgb(self, features):
+        if getattr(self.config, "use_pretrained_geometry", False):
+            # Pool SigLIP patch grids before the independent RGB linear adapter.
+            n, patches, channels = features.shape
+            side = int(patches ** 0.5)
+            if side * side != patches:
+                raise ValueError("Expected square RGB patch grid without class token")
+            grid = features.transpose(1, 2).reshape(n, channels, side, side)
+            features = nn.functional.adaptive_avg_pool2d(grid, (14, 14)).flatten(2).transpose(1, 2)
+        return self.get_mm_projector()(features)
 
     def _encode_multi_modal(self, payload: dict):
         token_types = payload.get("token_types", [])
@@ -263,11 +276,12 @@ class LlavaMetaModel(ABC):
         device = self.device
         dtype = eval(self.config.model_dtype)
 
+        independent = getattr(self.config, "use_pretrained_geometry", False)
         buffers = {}
         rgb_inputs = payload.get("rgb")
         if rgb_inputs is not None:
             rgb_features = self.get_vision_tower()(rgb_inputs.to(device=device, dtype=dtype))
-            rgb_features = self.get_mm_projector()(rgb_features)
+            rgb_features = self._project_rgb(rgb_features) if independent else self.get_mm_projector()(rgb_features)
             buffers["rgb"] = rgb_features
 
         depth_inputs = payload.get("depth")
@@ -275,14 +289,14 @@ class LlavaMetaModel(ABC):
             depth_feats = self.depth_tower(depth_inputs.to(device=device, dtype=dtype))
             if self.depth_bridge is not None:
                 depth_feats = self.depth_bridge(depth_feats)
-            buffers["depth"] = self.get_mm_projector()(depth_feats)
+            buffers["depth"] = depth_feats if independent else self.get_mm_projector()(depth_feats)
 
         point_inputs = payload.get("point")
         if point_inputs is not None and self.point_tower is not None:
             point_feats = self.point_tower(point_inputs.to(device=device, dtype=dtype))
             if self.point_bridge is not None:
                 point_feats = self.point_bridge(point_feats)
-            buffers["point"] = self.get_mm_projector()(point_feats)
+            buffers["point"] = point_feats if independent else self.get_mm_projector()(point_feats)
 
         assembled = []
         counters = {"rgb": 0, "depth": 0, "point": 0}
@@ -469,6 +483,8 @@ class LlavaMetaForCausalLM(ABC):
         tokenizer_model_max_length = getattr(self.llm.config, "tokenizer_model_max_length", None)
         if tokenizer_model_max_length is not None:
             if any(len(x) > tokenizer_model_max_length for x in new_input_embeds):
+                if getattr(self.config, "use_pretrained_geometry", False):
+                    raise ValueError("Multimodal input exceeds the model context. Reduce frames or text length.")
                 warnings.warn("Inputs truncated!")
             new_input_embeds = [x[:tokenizer_model_max_length] for x in new_input_embeds]
             new_labels = [x[:tokenizer_model_max_length] for x in new_labels]

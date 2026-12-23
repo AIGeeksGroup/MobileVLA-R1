@@ -16,7 +16,7 @@
 # This file is modified from https://github.com/haotian-liu/LLaVA/
 
 
-from mobilevla.checkpoints import auxiliary_buffers
+from mobilevla.checkpoints import save_base_parameter, auxiliary_buffers
 import json
 import os
 import random
@@ -54,7 +54,7 @@ def maybe_zero_3(param, ignore_status=False, name=None):
 def get_peft_state_non_lora_maybe_zero_3(named_params, require_grad_only=True):
     to_return = {k: t for k, t in named_params if "lora_" not in k}
     if require_grad_only:
-        to_return = {k: t for k, t in to_return.items() if t.requires_grad}
+        to_return = {k: t for k, t in to_return.items() if save_base_parameter(k, t)}
     to_return = {k: maybe_zero_3(v, ignore_status=True).cpu() for k, v in to_return.items()}
     return to_return
 
@@ -301,13 +301,10 @@ class LongVILADistributedSampler(VILADistributedSampler):
 
     def __iter__(self):
         def batch_shuffle(indices):
-            batch_indices = list(range(indices[0] // self.batch_size, indices[-1] // self.batch_size + 1))
-            random.shuffle(batch_indices)
-            indices_shuffled = [
-                batch_indices[i // self.batch_size] * self.batch_size + index % self.batch_size
-                for i, index in enumerate(indices)
-            ]
-            return indices_shuffled
+            # Shuffle whole batches without crossing dataset or rank boundaries.
+            batches = [indices[i:i + self.batch_size] for i in range(0, len(indices), self.batch_size)]
+            random.shuffle(batches)
+            indices[:] = [index for batch in batches for index in batch]
 
         indices = list(range(len(self.dataset)))
 
@@ -758,11 +755,10 @@ class LLaVATrainer(Trainer):
         if self.args.lora_enable:
             non_lora_state_dict = get_peft_state_non_lora_maybe_zero_3(self.model.named_parameters())
             non_lora_state_dict.update(auxiliary_buffers(self.model))
-            os.makedirs(output_dir, exist_ok=True)
-            torch.save(
-                non_lora_state_dict,
-                os.path.join(output_dir, "non_lora_trainables.bin"),
-            )
+            if self.args.should_save:
+                os.makedirs(output_dir, exist_ok=True)
+                self.model.config.save_pretrained(output_dir)
+                torch.save(non_lora_state_dict, os.path.join(output_dir, "non_lora_trainables.bin"))
 
         if self.args.should_save:
             return self.model.save_pretrained(output_dir, state_dict=state_dict)

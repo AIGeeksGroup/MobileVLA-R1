@@ -67,6 +67,11 @@ def build_llm_and_tokenizer(
 ) -> Tuple[PreTrainedModel, PreTrainedTokenizer]:
     llm_cfg = AutoConfig.from_pretrained(model_name_or_path)
     llm_cfg._attn_implementation = attn_implementation
+    if getattr(config, "use_pretrained_geometry", False):
+        # Merging adapters reloads the original LLM, whose context may differ.
+        if model_max_length is None:
+            model_max_length = getattr(config, "mobilevla_context", 8192)
+        llm_cfg.tokenizer_model_max_length = model_max_length
     llm_cfg.model_max_length = model_max_length
     if model_max_length is not None:
         context_length_extension(llm_cfg)

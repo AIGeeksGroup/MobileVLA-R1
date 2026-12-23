@@ -6,24 +6,40 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from mobilevla.data import load_records, sft_target
+from mobilevla.data import align_trajectory, load_records, sft_target, trajectory_index, trajectory_key
 from mobilevla.actions import format_valid
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--input', required=True)
+    parser.add_argument('--trajectories', help='JSON/JSONL keyed by task_name, episode_id and optional step_idx')
     parser.add_argument('--output', required=True)
     parser.add_argument('--task', choices=['episode', 'navigation', 'control'], required=True)
     parser.add_argument('--limit', type=int, help='Deterministic subset size, e.g. 10000 for the Step cold start')
     parser.add_argument('--seed', type=int, default=10)
     args = parser.parse_args()
     normalized = []
-    for index, record in enumerate(load_records(args.input)):
+    trajectories = trajectory_index(load_records(args.trajectories)) if args.trajectories else None
+    source = Path(args.input)
+    files = sorted(source.rglob('*_CoT_clean.json')) if source.is_dir() else []
+    records = (row for file in files or [source] for row in load_records(file))
+    seen = set()
+    for index, record in enumerate(records):
         try:
             if record.get('split', 'train') not in ('train', 'training'):
                 raise ValueError('Only training-split records may be used for SFT')
             record = dict(record)
+            if record.get('task_type', args.task) != args.task:
+                raise ValueError('Annotation task does not match --task')
+            if trajectories is not None:
+                key = trajectory_key(record)
+                if key in seen:
+                    raise ValueError(f'Duplicate annotation key {key}')
+                seen.add(key)
+                record = align_trajectory(record, trajectories)
+            elif 'task_name' in record and not (record.get('images') or record.get('frames')):
+                raise ValueError('Supply --trajectories to join RGB paths and executable commands')
             record['task_type'] = args.task
             answer, task = sft_target(record)
             if task != args.task:

@@ -102,6 +102,7 @@ class LlavaLlamaModel(LlavaMetaModel, LlavaMetaForCausalLM, PreTrainedModel):
         output_hidden_states: Optional[bool] = None,
         return_dict: Optional[bool] = None,
         dpo_forward: bool = False,
+        logits_only: bool = False,
     ) -> Union[Tuple, CausalLMOutputWithPast]:
         self.freezed_module_patch()
 
@@ -119,7 +120,7 @@ class LlavaLlamaModel(LlavaMetaModel, LlavaMetaForCausalLM, PreTrainedModel):
 
         support_packing = "seqlens_in_batch" in inspect.signature(self.llm.forward).parameters
 
-        if self.training and support_packing and not dpo_forward:
+        if self.training and support_packing and not (dpo_forward or logits_only):
             (
                 _,
                 new_position_ids,
@@ -140,7 +141,7 @@ class LlavaLlamaModel(LlavaMetaModel, LlavaMetaForCausalLM, PreTrainedModel):
             new_position_ids = position_ids
             new_inputs_embeds = inputs_embeds
             new_labels = labels
-            sorted_seqlens_in_batch = attention_mask.sum(-1).int()
+            sorted_seqlens_in_batch = attention_mask.sum(-1).int() if attention_mask is not None else None
             new_input_ids = input_ids
 
         if support_packing:
@@ -171,7 +172,13 @@ class LlavaLlamaModel(LlavaMetaModel, LlavaMetaForCausalLM, PreTrainedModel):
                 return_dict=return_dict,
             )
 
-        # print(outputs)
+        # Policy scoring is also called without a distributed process group.
+        if logits_only:
+            return outputs.logits
+        if dpo_forward:
+            return outputs.logits, new_labels
+        if new_labels is None:
+            return outputs
 
         if self.training and self.config.time_token_ids:
             outputs.loss = soft_cross_entropy(
@@ -186,9 +193,6 @@ class LlavaLlamaModel(LlavaMetaModel, LlavaMetaForCausalLM, PreTrainedModel):
         outputs.loss = outputs.loss * loss_weight
         # outputs.loss = torch.nan_to_num(outputs.loss)
         # print(outputs.loss)
-
-        if dpo_forward:
-            return outputs.logits, new_labels
 
         return outputs
 

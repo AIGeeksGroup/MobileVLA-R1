@@ -5,7 +5,8 @@ import math
 import re
 from dataclasses import dataclass
 
-ACTIONS = ("go forward", "turn right", "turn left", "stop", "jump", "dance", "hello", "stretch")
+ACTIONS = ("go forward", "turn right", "turn left", "stop", "jump", "dance", "hello", "stretch",
+           "sit down", "stand up", "crawl", "unload")
 STRUCTURE = re.compile(r"\s*<think>(?P<think>.*?)</think>\s*<answer>(?P<answer>.*?)</answer>\s*", re.DOTALL)
 ANSWER = re.compile(r"<answer>(.*?)</answer>", re.DOTALL)
 NAV_PROMPT = ('Reason in <think>...</think>, then output <answer>move forward N cm</answer>, '
@@ -90,12 +91,14 @@ def parse_answer(text, *, legacy_control=False, action_label=None):
 
 
 def format_valid(text, task):
+    if not isinstance(text, str) or task not in ("control", "navigation"):
+        return False
     match = STRUCTURE.fullmatch(text)
-    if match is None or not match['think'].strip() or re.search(r'</?(think|answer)>', match['think']):
+    if match is None or not match['think'].strip() or re.search(r'</?(think|answer)>', match['think'] + match['answer']):
         return False
     try:
         parsed = parse_answer(match['answer'])
-        return (parsed.velocity is not None) if task == 'control' else parsed.velocity is None
+        return (parsed.velocity is not None) if task == 'control' else (parsed.velocity is None and parsed.action in ACTIONS[:4])
     except ValueError:
         return False
 
@@ -119,34 +122,66 @@ def normalize_target(text, action_label=None):
     return f'<think>{thought}</think>\n<answer>{serialize_answer(parsed)}</answer>', parsed
 
 
-def reward(response, target, task):
-    """Paper rewards for control; navigation uses action and format only."""
-    format_r = float(format_valid(response, task))
+@dataclass(frozen=True)
+class RewardConfig:
+    velocity_scale: float = 1.0
+    yaw_scale: float = 1.0
+    movement_weight: float = 1.0
+    action_weight: float = 1.0
+    format_weight: float = 1.0
+
+    def __post_init__(self):
+        if not all(math.isfinite(x) and x > 0 for x in (self.velocity_scale, self.yaw_scale)):
+            raise ValueError("Velocity and yaw scales must be finite and positive")
+        weights = (self.movement_weight, self.action_weight, self.format_weight)
+        if not all(math.isfinite(x) and x >= 0 for x in weights) or not any(weights):
+            raise ValueError("Specify finite nonnegative weights with at least one active term")
+
+
+def _direction(values, config):
+    # Compute (vx/s_v, vy/s_v, yaw/s_w) in a common log scale to avoid overflow.
+    scales = (config.velocity_scale, config.velocity_scale, config.yaw_scale)
+    logs = [math.log(abs(x)) - math.log(scale) if x else -math.inf for x, scale in zip(values, scales)]
+    peak = max(logs)
+    if peak == -math.inf:
+        return None
+    scaled = [math.copysign(math.exp(v - peak), x) for v, x in zip(logs, values)]
+    length = math.hypot(*scaled)
+    return tuple(x / length for x in scaled)
+
+
+def reward(response, target, task, config=RewardConfig()):
+    """Eqs. 6–10 for control. Navigation matches the complete Habitat command."""
+    if task not in ("control", "navigation") or (target.velocity is not None) != (task == "control"):
+        raise ValueError("Target incompatible with reward task")
+    invalid = dict(format=0.0, movement=0.0, action=0.0, total=0.0)
     try:
         predicted = parse_answer(response)
+        if (predicted.velocity is None) != (target.velocity is None):
+            return invalid
+        if task == "navigation":
+            action_r = float(_habitat_command(predicted) == _habitat_command(target))
+        else:
+            action_r = float(predicted.action == target.action)
     except ValueError:
-        return {'format': 0.0, 'movement': 0.0, 'action': 0.0, 'total': 0.0}
-    action_r = float(predicted.action == target.action)
+        return invalid
+    format_r = float(format_valid(response, task))
     movement = 0.0
-    if task == 'control':
-        if target.velocity is None:
-            raise ValueError('Control target has no velocity')
-        if predicted.velocity is not None:
-            a, b = predicted.velocity, target.velocity
-            # Scaling first avoids overflow for large but finite values.
-            sa, sb = max(map(abs, a)), max(map(abs, b))
-            if sa == 0 or sb == 0:
-                movement = float(sa == sb)
-            else:
-                a, b = [v / sa for v in a], [v / sb for v in b]
-                movement = sum(x*y for x,y in zip(a,b)) / math.sqrt(sum(x*x for x in a)*sum(y*y for y in b))
-                movement = max(-1.0, min(1.0, movement))
-    return {'format': format_r, 'movement': movement, 'action': action_r,
-            'total': format_r + movement + action_r}
+    if task == "control":
+        a, b = _direction(predicted.velocity, config), _direction(target.velocity, config)
+        if a is None or b is None:
+            movement = float(a == b)
+        else:
+            movement = max(-1.0, min(1.0, math.fsum(x * y for x, y in zip(a, b))))
+    total = config.movement_weight * movement + config.format_weight * format_r + config.action_weight * action_r
+    return dict(format=format_r, movement=movement, action=action_r, total=total)
 
 
 def habitat_action(response):
-    parsed = parse_answer(response)
+    return _habitat_command(parse_answer(response))
+
+
+def _habitat_command(parsed):
     if parsed.velocity is not None:
         raise ValueError('Habitat navigation requires a navigation answer, not velocity control')
     mapping = {'stop': 0, 'go forward': 1, 'turn left': 2, 'turn right': 3}

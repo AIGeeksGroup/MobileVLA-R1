@@ -102,20 +102,26 @@ class ModelArguments:
     num_time_tokens: int = 0
     time_token_format: str = "<t{t}>"
     soft_ce_std: float = 1.0
+    use_pretrained_geometry: bool = field(
+        default=False,
+        metadata={"help": "Use frozen DA-V2 and PTv3 encoders with separate linear projections."},
+    )
+    depth_variant: str = "vitl"
+    ptv3_config: Optional[str] = None
     use_depth_tower: bool = field(
         default=False,
-        metadata={"help": "Enable a CNN encoder over externally generated depth maps."},
+        metadata={"help": "Encode aligned depth observations."},
     )
     use_point_tower: bool = field(
         default=False,
-        metadata={"help": "Enable the lightweight TransformerEncoder over point clouds."},
+        metadata={"help": "Encode point clouds."},
     )
     depth_tower: Optional[str] = field(
-        default="depth_anything_v2",
+        default=None,
         metadata={"help": "Depth encoder identifier or path when --use_depth_tower is enabled."},
     )
     point_tower: Optional[str] = field(
-        default="point_transformer",
+        default=None,
         metadata={"help": "Point-cloud encoder identifier or path when --use_point_tower is enabled."},
     )
     depth_hidden_size: int = field(

@@ -14,7 +14,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-from mobilevla.checkpoints import auxiliary_buffers, load_non_lora
+from mobilevla.checkpoints import save_base_parameter, auxiliary_buffers, load_non_lora
 import copy
 import logging
 import os
@@ -105,7 +105,7 @@ def get_peft_state_maybe_zero_3(named_params, bias):
 def get_peft_state_non_lora_maybe_zero_3(named_params, require_grad_only=True):
     to_return = {k: t for k, t in named_params if "lora_" not in k}
     if require_grad_only:
-        to_return = {k: t for k, t in to_return.items() if t.requires_grad}
+        to_return = {k: t for k, t in to_return.items() if save_base_parameter(k, t)}
     to_return = {k: maybe_zero_3(v, ignore_status=True).cpu() for k, v in to_return.items()}
     return to_return
 
@@ -117,6 +117,9 @@ def get_mm_adapter_state_maybe_zero_3(named_params, keys_to_match):
 
 
 def find_all_linear_names(model, lora_llm, lora_vt):
+    if getattr(model.config, "use_pretrained_geometry", False):
+        from mobilevla.checkpoints import policy_targets
+        return policy_targets(model)
     cls = torch.nn.Linear
     lora_module_names = set()
     multimodal_keywords = ["mm_projector", "vision_resampler", "depth_tower", "point_tower", "depth_bridge", "point_bridge"]
@@ -578,14 +581,14 @@ def train():
         mprint(model)
         model.print_trainable_parameters()
 
-    # New modality encoders are trained in full, rather than attaching LoRA to
-    # freshly initialized layers and leaving their backbone random/frozen.
+    # Preserve legacy training for explicitly selected lightweight models.
+    pretrained_geometry = getattr(model.config, "use_pretrained_geometry", False)
     for name in ("depth_tower", "point_tower", "depth_bridge", "point_bridge"):
         module = getattr(model, name, None)
-        if module is not None:
+        if module is not None and not pretrained_geometry:
             module.requires_grad_(True)
-    model.config.tune_depth_tower = True
-    model.config.tune_point_tower = True
+    model.config.tune_depth_tower = not pretrained_geometry
+    model.config.tune_point_tower = not pretrained_geometry
 
     # currently assume fft for mm projector
     if training_args.lora_enable:
@@ -602,7 +605,8 @@ def train():
                 )
             elif training_args.tune_vision_tower:
                 model.get_vision_tower().requires_grad_(training_args.tune_vision_tower)
-            model.get_mm_projector().requires_grad_(training_args.tune_mm_projector)
+            if not pretrained_geometry:
+                model.get_mm_projector().requires_grad_(training_args.tune_mm_projector)
             mprint(f"mm projector {training_args.tune_mm_projector}")
             model.print_trainable_parameters()
     else:
@@ -610,7 +614,8 @@ def train():
         mprint(f"Tunable parameters:\nlanguage model {training_args.tune_language_model}")
         if model.get_vision_tower():
             model.get_vision_tower().requires_grad_(training_args.tune_vision_tower)
-            model.get_mm_projector().requires_grad_(training_args.tune_mm_projector)
+            if not pretrained_geometry:
+                model.get_mm_projector().requires_grad_(training_args.tune_mm_projector)
             mprint(f"vision tower {training_args.tune_vision_tower}")
             mprint(f"mm projector {training_args.tune_mm_projector}")
 
@@ -619,6 +624,16 @@ def train():
         ):
             logging.warning("You are not tuning any part of the model. Please check if this is intended.")
 
+    if pretrained_geometry:
+        for tower in (model.get_vision_tower(), model.depth_tower, model.point_tower):
+            if tower is not None:
+                tower.requires_grad_(False).eval()
+        if training_args.lora_enable:
+            for name, param in model.named_parameters():
+                param.requires_grad_("lora_" in name)
+                if param.requires_grad:
+                    param.data = param.data.float()
+        mprint("Trainable parameters:", [name for name, p in model.named_parameters() if p.requires_grad])
     # @yunhao: tokenizer instantiation is moved into build_llm
     tokenizer = model.tokenizer
     # @yunhao: may move this block into method "build_llm"
@@ -770,7 +785,7 @@ def train():
         state_dict = get_peft_state_maybe_zero_3(model.named_parameters(), training_args.lora_bias)
         non_lora_state_dict = get_peft_state_non_lora_maybe_zero_3(model.named_parameters())
         non_lora_state_dict.update(auxiliary_buffers(model))
-        if training_args.local_rank == 0 or training_args.local_rank == -1:
+        if training_args.should_save:
             model.config.save_pretrained(training_args.output_dir)
             model.save_pretrained(training_args.output_dir, state_dict=state_dict)
             torch.save(

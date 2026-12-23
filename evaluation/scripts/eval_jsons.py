@@ -31,8 +31,7 @@ def aggregate_statistics(folder_path, total_chunks):
         pattern = os.path.join(folder_path, f"*_{total_chunks}-{id}.json")
         file_list = glob.glob(pattern)
         if len(file_list) != 1:
-            print(f"Missing {total_chunks}-{id}.json")
-            continue
+            raise ValueError(f"Expected exactly one result for chunk {total_chunks}-{id}")
         file_path = file_list[0]
 
         if os.path.exists(file_path):
@@ -58,6 +57,8 @@ def aggregate_statistics(folder_path, total_chunks):
                     steps_taken.append(episode_data["steps_taken"])
                     total_episodes += 1
 
+    if not total_episodes or invalid_spls or invalid_distances:
+        raise ValueError("Empty or invalid episode metrics")
     # Calculate statistics
     stats = {
         "mean_distance_to_goal": np.mean(distances_to_goal) if distances_to_goal else "N/A",

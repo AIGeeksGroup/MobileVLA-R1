@@ -17,7 +17,7 @@ def main():
     from bottle import Bottle, request, response
     from inference import NaVILAImageInference
     from mobilevla.checkpoints import require_auxiliary_checkpoint
-    from mobilevla.grpo import completion_logps, dumps, loads, validate_batch
+    from mobilevla.grpo import score_group, dumps, loads, validate_batch
 
     inferencer = NaVILAImageInference(args.model_path, device=args.device)
     model = inferencer.model
@@ -68,7 +68,7 @@ def main():
             while True:
                 batch = pending.get()
                 with torch.no_grad():
-                    batch['ref_logps'] = completion_logps(model, batch).cpu()
+                    batch['ref_logps'] = score_group(model, batch)
                 validate_batch(batch)
                 ready.put(batch)
         except Exception as exc:

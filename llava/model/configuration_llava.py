@@ -73,6 +73,11 @@ class LlavaConfig(PretrainedConfig):
         self.time_token_format = time_token_format
         self.depth_tower_cfg = kwargs.pop("depth_tower_cfg", None)
         self.point_tower_cfg = kwargs.pop("point_tower_cfg", None)
+        # Earlier exports identify the geometry stack through the encoder pair.
+        self.use_pretrained_geometry = kwargs.get(
+            "use_pretrained_geometry",
+            self.depth_tower_cfg == "depth_anything_v2" and self.point_tower_cfg == "point_transformer_v3",
+        )
         self.use_depth_tower = kwargs.pop("use_depth_tower", False)
         self.use_point_tower = kwargs.pop("use_point_tower", False)
         self.depth_hidden_size = kwargs.pop("depth_hidden_size", None)

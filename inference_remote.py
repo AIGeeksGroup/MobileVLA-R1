@@ -11,7 +11,7 @@ import uvicorn
 import numpy as np
 import torch
 from mobilevla.data import policy_question
-from mobilevla.actions import parse_answer
+from mobilevla.actions import format_valid, parse_answer
 import argparse
 
 # Import the inference class
@@ -82,6 +82,19 @@ async def decode_depth_uploads(files, scale):
     return maps
 
 
+async def decode_points(points, derive_points, depth_maps):
+    if points is not None:
+        array = np.load(io.BytesIO(await points.read()), allow_pickle=False)
+        if array.ndim != 2 or array.shape[-1] != 3 or not np.isfinite(array).all():
+            raise ValueError("Expected an N x 3 point cloud")
+        return torch.from_numpy(array.astype(np.float32))
+    if inferencer.model.point_tower is not None:
+        if not derive_points or not depth_maps:
+            raise ValueError("This checkpoint requires point observations")
+        return "from_depth"
+    return None
+
+
 @app.post("/inference", response_model=InferenceResponse)
 async def run_inference(
     image: UploadFile = File(...),
@@ -92,7 +105,9 @@ async def run_inference(
     do_sample: bool = Form(True),
     depth_maps: Optional[List[UploadFile]] = File(None),
     task: str = Form("navigation"),
-    derive_points: bool = Form(True)
+    derive_points: bool = Form(True),
+    points: Optional[UploadFile] = File(None),
+    raw_only: bool = Form(False)
 ):
     """Run single-image inference."""
     if inferencer is None:
@@ -116,9 +131,13 @@ async def run_inference(
             top_p=top_p,
             do_sample=do_sample,
             depth_input=await decode_depth_uploads(depth_maps, inferencer.depth_scale),
-            point_cloud="from_depth" if derive_points and depth_maps else None
+            point_cloud=await decode_points(points, derive_points, depth_maps)
         )
         
+        if raw_only:
+            return InferenceResponse(success=True, response=response)
+        if not format_valid(response, task):
+            raise ValueError("Malformed or incompatible action")
         parsed = parse_answer(response)
         return InferenceResponse(success=True, response=response, action=parsed.action,
                                  velocity=list(parsed.velocity) if parsed.velocity is not None else None)
@@ -140,7 +159,9 @@ async def run_inference_batch(
     do_sample: bool = Form(True),
     depth_maps: Optional[List[UploadFile]] = File(None),
     task: str = Form("navigation"),
-    derive_points: bool = Form(True)
+    derive_points: bool = Form(True),
+    points: Optional[UploadFile] = File(None),
+    raw_only: bool = Form(False)
 ):
     """Run inference for multiple images."""
     if inferencer is None:
@@ -168,9 +189,13 @@ async def run_inference_batch(
             top_p=top_p,
             do_sample=do_sample,
             depth_input=await decode_depth_uploads(depth_maps, inferencer.depth_scale),
-            point_cloud="from_depth" if derive_points and depth_maps else None
+            point_cloud=await decode_points(points, derive_points, depth_maps)
         )
         
+        if raw_only:
+            return InferenceResponse(success=True, response=response)
+        if not format_valid(response, task):
+            raise ValueError("Malformed or incompatible action")
         parsed = parse_answer(response)
         return InferenceResponse(success=True, response=response, action=parsed.action,
                                  velocity=list(parsed.velocity) if parsed.velocity is not None else None)
